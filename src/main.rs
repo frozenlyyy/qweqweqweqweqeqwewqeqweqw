@@ -88,6 +88,8 @@ struct Widget {
     #[cfg(target_os = "windows")]
     attached: bool,
     #[cfg(target_os = "windows")]
+    frames_before_attach: u8,
+    #[cfg(target_os = "windows")]
     attach_error: Option<String>,
     #[cfg(target_os = "windows")]
     tray: Option<tray::Tray>,
@@ -107,7 +109,7 @@ impl Widget {
             let tray = tray::Tray::new(window.clone(), quitting.clone()).ok();
             return Self {
                 updates, reading: None, error: None, window, quitting,
-                attached: false, attach_error: None, tray,
+                attached: false, frames_before_attach: 2, attach_error: None, tray,
             };
         }
         #[cfg(not(target_os = "windows"))]
@@ -119,7 +121,11 @@ impl eframe::App for Widget {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "windows")]
         {
-            if !self.attached {
+            // Let the renderer create and paint its surface before changing the HWND parent.
+            if self.frames_before_attach > 0 {
+                self.frames_before_attach -= 1;
+                ctx.request_repaint();
+            } else if !self.attached {
                 match desktop::attach(WINDOW_TITLE, &self.window) {
                     Ok(()) => { self.attached = true; self.attach_error = None; }
                     Err(error) => self.attach_error = Some(error.into()),
@@ -194,6 +200,7 @@ impl eframe::App for Widget {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_inner_size(Vec2::new(280.0, 170.0))
