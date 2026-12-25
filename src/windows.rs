@@ -120,7 +120,8 @@ unsafe fn paint_window(hwnd: Handle) {
     DeleteObject(background);
     SetBkMode(hdc, TRANSPARENT);
 
-    label(hdc, "VXE MAD R", Rect { left: 18, top: 15, right: bounds.right - 45, bottom: 38 },
+    label(hdc, &format!("VXE MAD R · {}", env!("CARGO_PKG_VERSION")),
+        Rect { left: 18, top: 15, right: bounds.right - 45, bottom: 38 },
         18, 700, rgb(255, 255, 255), DT_LEFT);
     label(hdc, "−", Rect { left: bounds.right - 45, top: 12, right: bounds.right - 18, bottom: 38 },
         21, 400, rgb(230, 235, 240), DT_RIGHT);
@@ -177,7 +178,10 @@ unsafe extern "system" fn window_proc(hwnd: Handle, message: u32, wparam: usize,
             }
         }
         WM_DESTROY => { KillTimer(hwnd, 1); PostQuitMessage(0); 0 }
-        WM_TIMER => 0,
+        WM_TIMER => {
+            if let Some(window) = WINDOW.get() { desktop::keep_on_desktop(window); }
+            0
+        }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
 }
