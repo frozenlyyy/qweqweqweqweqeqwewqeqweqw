@@ -1,0 +1,164 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, RichText, Vec2};
+use hidapi::{HidApi, HidDevice};
+
+const VID: u16 = 0x373B;
+const WIRELESS_PID: u16 = 0x104D;
+const WIRED_PID: u16 = 0x103F;
+const POLL_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    percent: u8,
+    wired: bool,
+}
+
+fn decode_reply(data: &[u8], wired_device: bool) -> Result<Reading, String> {
+    if data.len() < 17 || data[0] != 8 || data[1] != 4 || data[2] != 0 {
+        return Err("Некорректный ответ мыши".into());
+    }
+    if data.iter().take(17).fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0x55 {
+        return Err("Ошибка контрольной суммы".into());
+    }
+    let percent = data[6];
+    if percent > 100 {
+        return Err("Некорректный процент заряда".into());
+    }
+    Ok(Reading { percent, wired: wired_device || data[7] != 0 })
+}
+
+fn query(device: &HidDevice, wired_device: bool) -> Result<Reading, String> {
+    let mut request = [0u8; 17];
+    request[0] = 8;
+    request[1] = 4;
+    request[16] = 0x49;
+    device.write(&request).map_err(|e| e.to_string())?;
+
+    let mut reply = [0u8; 17];
+    let size = device.read_timeout(&mut reply, 750).map_err(|e| e.to_string())?;
+    decode_reply(&reply[..size], wired_device)
+}
+
+fn read_mouse() -> Result<Reading, String> {
+    let api = HidApi::new().map_err(|e| e.to_string())?;
+    let mut found = false;
+    let mut last_error = String::new();
+    // Prefer the cable: the wireless receiver can stay visible while the mouse is wired.
+    for pid in [WIRED_PID, WIRELESS_PID] {
+        for info in api.device_list().filter(|info| {
+            info.vendor_id() == VID
+                && info.product_id() == pid
+                && info.usage_page() == 0xFF02
+                && info.usage() == 0x0002
+        }) {
+            found = true;
+            match info.open_device(&api).map_err(|e| e.to_string())
+                .and_then(|device| query(&device, pid == WIRED_PID)) {
+                Ok(reading) => return Ok(reading),
+                Err(error) => last_error = error,
+            }
+        }
+    }
+    if found { Err(format!("Мышь не отвечает: {last_error}")) }
+    else { Err("VXE MAD R не найдена".into()) }
+}
+
+struct Widget {
+    updates: Receiver<Result<Reading, String>>,
+    reading: Option<Reading>,
+    error: Option<String>,
+}
+
+impl Widget {
+    fn new() -> Self {
+        let (sender, updates) = mpsc::channel();
+        thread::spawn(move || loop {
+            if sender.send(read_mouse()).is_err() { break; }
+            thread::sleep(POLL_INTERVAL);
+        });
+        Self { updates, reading: None, error: None }
+    }
+}
+
+impl eframe::App for Widget {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(update) = self.updates.try_recv() {
+            match update {
+                Ok(reading) => { self.reading = Some(reading); self.error = None; }
+                Err(error) => { self.reading = None; self.error = Some(error); }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+
+        egui::CentralPanel::default().frame(egui::Frame::none()
+            .fill(Color32::from_rgb(23, 26, 34))
+            .inner_margin(egui::Margin::same(18.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let drag = ui.add(egui::Label::new(RichText::new("VXE MAD R")
+                        .strong().color(Color32::WHITE)).sense(egui::Sense::drag()));
+                    if drag.drag_started() { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                    });
+                });
+                ui.add_space(12.0);
+                if let Some(reading) = self.reading {
+                    let color = if reading.percent <= 20 { Color32::from_rgb(255, 115, 115) }
+                        else { Color32::from_rgb(105, 220, 166) };
+                    ui.label(RichText::new(format!("{}%", reading.percent)).size(39.0).strong().color(color));
+                    ui.add(egui::ProgressBar::new(reading.percent as f32 / 100.0)
+                        .fill(color).desired_width(ui.available_width()));
+                    ui.add_space(5.0);
+                    let state = match (reading.wired, reading.percent) {
+                        (true, 100) => "Кабель подключён · 100%",
+                        (true, _) => "Кабель подключён · зарядка",
+                        (false, _) => "Беспроводное подключение",
+                    };
+                    ui.label(RichText::new(state).color(Color32::LIGHT_GRAY));
+                } else {
+                    ui.label(RichText::new("—%").size(39.0).color(Color32::LIGHT_GRAY));
+                    ui.label(self.error.as_deref().unwrap_or("Поиск мыши…"));
+                }
+            });
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("VXE MAD R")
+            .with_inner_size(Vec2::new(280.0, 170.0))
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_always_on_top(),
+        ..Default::default()
+    };
+    eframe::run_native("VXE MAD R", options, Box::new(|_| Ok(Box::new(Widget::new()))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_battery_reply() {
+        let mut reply = [0u8; 17];
+        reply[0] = 8;
+        reply[1] = 4;
+        reply[6] = 62;
+        reply[7] = 1;
+        reply[16] = (0x55u8).wrapping_sub(reply[..16].iter().fold(0u8, |s, b| s.wrapping_add(*b)));
+        let reading = decode_reply(&reply, false).unwrap();
+        assert_eq!(reading.percent, 62);
+        assert!(reading.wired);
+        reply[6] = 101;
+        reply[16] = (0x55u8).wrapping_sub(reply[..16].iter().fold(0u8, |s, b| s.wrapping_add(*b)));
+        assert!(decode_reply(&reply, false).is_err());
+    }
+}

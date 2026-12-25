@@ -1,0 +1,29 @@
+name: Build Windows ARM64 executable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-pc-windows-msvc
+      - name: Build and test
+        shell: pwsh
+        run: |
+          cargo test --target aarch64-pc-windows-msvc
+          cargo build --release --target aarch64-pc-windows-msvc
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: mad-r-widget-windows-arm64
+          path: target/aarch64-pc-windows-msvc/release/mad-r-widget.exe
+          if-no-files-found: error
